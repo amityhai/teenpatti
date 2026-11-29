@@ -44,6 +44,8 @@ const ICONS = {
   exit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 17l-5-5 5-5M5 12h11"/></svg>',
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 17l5-5-5-5M20 12H9"/></svg>',
   link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
+  bot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="13" r="1" fill="currentColor"/><circle cx="14.5" cy="13" r="1" fill="currentColor"/></svg>',
+  bulb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   chev: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
   arrow: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
@@ -240,7 +242,7 @@ function toggleMenu(anchor) {
     <div class="who"><b>${esc(S.me.name)}</b><span>@${esc(S.me.username)}</span></div>
     <button data-m="profile">${ICONS.user} Edit profile</button>
     <button data-m="refresh">${ICONS.refresh} Refresh</button>
-    ${S.pid ? `<button data-m="invite">${ICONS.link} Copy table link</button><button data-m="exit">${ICONS.exit} Exit table</button>` : ''}
+    ${S.pid ? `${S.view?.party.bot ? '' : `<button data-m="invite">${ICONS.link} Copy table link</button>`}<button data-m="exit">${ICONS.exit} Exit table</button>` : ''}
     <button data-m="logout" class="danger">${ICONS.logout} Log out</button>`;
   m.onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -272,8 +274,8 @@ function renderHome() {
     <button class="table-row" data-pid="${p.id}">
       ${o ? avatar(o, 44) : `<div class="avatar" style="--s:44px;--h:40">?</div>`}
       <div class="info">
-        <b>${o ? `You vs ${esc(o.name)}` : 'Waiting for your friend'}</b>
-        <span>${p.played} game${p.played === 1 ? '' : 's'} · ${o ? `${p.me.wins}–${o.wins}` : 'share the link to invite'} · ${timeAgo(p.lastAt)}</span>
+        <b>${o ? `You vs ${esc(o.name)}` : 'Waiting for your friend'}${p.bot ? ` <span class="lvl lvl-${p.bot}">${LEVELS[p.bot].label}</span>` : ''}</b>
+        <span>${p.bot ? 'Practice · ' : ''}${p.played} game${p.played === 1 ? '' : 's'} · ${o ? `${p.me.wins}–${o.wins}` : 'share the link to invite'} · ${timeAgo(p.lastAt)}</span>
       </div>
       <div class="score"><b class="${sign(chips)}">${fmt(chips)}</b><span>chips</span></div>
       <span class="muted">${ICONS.arrow}</span>
@@ -285,12 +287,15 @@ function renderHome() {
   <main class="wrap narrow">
     <div class="home-head">
       <div><h1>Your tables</h1><p>Hello, ${esc(S.me.name)}. Each table is private to you and one friend.</p></div>
-      <button class="btn primary" id="new-table">${ICONS.plus.replace('<svg', '<svg width="16" height="16"')} New table</button>
+      <div class="head-btns">
+        <button class="btn" id="play-bot">${ICONS.bot.replace('<svg', '<svg width="17" height="17"')} Play vs bot</button>
+        <button class="btn primary" id="new-table">${ICONS.plus.replace('<svg', '<svg width="16" height="16"')} New table</button>
+      </div>
     </div>
     ${rows ? `<div class="tables">${rows}</div>` : `
       <div class="empty">
         <h3>No tables yet</h3>
-        <p>Create a table, send the link to your friend, and every hand you play will be kept here.</p>
+        <p>Create a table and send the link to a friend, or practise against a bot. Every hand you play is kept here.</p>
       </div>`}
   </main>`;
   bindChrome();
@@ -302,6 +307,61 @@ function renderHome() {
     } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
   };
   app.querySelectorAll('[data-pid]').forEach((b) => b.onclick = () => openParty(b.dataset.pid));
+  $('#play-bot').onclick = openBotPicker;
+}
+
+const LEVELS = {
+  easy: { label: 'Easy', name: 'Rookie', text: 'Plays by gut. Calls too much, bluffs by accident, rarely folds.' },
+  medium: { label: 'Medium', name: 'Ace', text: 'Weighs hand strength against the price, with a little unpredictability.' },
+  hard: { label: 'Hard', name: 'Maestro', text: 'Reads your betting, picks its moment to look, and sometimes bluffs or slow-plays.' },
+};
+
+function openBotPicker() {
+  let level = 'medium';
+  let learning = true;
+  const root = $('#modal-root');
+  root.innerHTML = `
+  <div class="modal-bg">
+    <div class="modal">
+      <h2>Play vs bot</h2>
+      <div class="levels">
+        ${Object.entries(LEVELS).map(([k, l]) => `
+          <button type="button" class="level ${k === level ? 'on' : ''}" data-level="${k}">
+            <span class="lvl lvl-${k}">${l.label}</span>
+            <b>${l.name}</b>
+            <span class="muted">${l.text}</span>
+          </button>`).join('')}
+      </div>
+      <label class="switch-row">
+        <span><b>Learning mode</b><small>Explains each bot move and suggests yours, with reasons.</small></span>
+        <input type="checkbox" id="learn" checked><i class="switch"></i>
+      </label>
+      <p class="fine">Bots only know their own cards and your public bets, never your cards.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="bp-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="bp-go">Start playing</button>
+      </div>
+    </div>
+  </div>`;
+  root.querySelectorAll('.level').forEach((b) => b.onclick = () => {
+    level = b.dataset.level;
+    root.querySelectorAll('.level').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $('#learn').onchange = (e) => { learning = e.target.checked; };
+  $('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) closeModal(); };
+  $('#bp-cancel').onclick = closeModal;
+  $('#bp-go').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const { id } = await api('/parties', { method: 'POST', body: { bot: level, learning } });
+      closeModal();
+      openParty(id);
+    } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
+  };
+}
+
+function setLearning(on) {
+  S.socket?.emit('settings', { pid: S.pid, learning: on }, (r) => { if (r?.error) toast(r.error, true); });
 }
 
 /* ================================================================== */
@@ -376,7 +436,9 @@ function renderParty() {
   const flipOpp = revealNow && !S.lastReveal && !firstRender;
   S.lastHandNo = h ? h.no : 0; S.lastMySeen = mySeenNow; S.lastReveal = revealNow;
 
-  const subtitle = opp ? `You vs ${esc(opp.name)} · ${p.played} game${p.played === 1 ? '' : 's'}` : 'Waiting for your friend';
+  const isBot = !!p.bot;
+  const subtitle = opp ? `${isBot ? `${LEVELS[p.bot].label} bot · ` : `You vs ${esc(opp.name)} · `}${p.played} game${p.played === 1 ? '' : 's'}` : 'Waiting for your friend';
+  const learn = isBot && p.learning;
 
   app.innerHTML = `
   ${topbar({ title: opp ? `vs ${esc(opp.name)}` : 'New table', subtitle, back: true })}
@@ -384,11 +446,14 @@ function renderParty() {
     <div class="party">
       <section>
         ${scoreboard(me, opp, p)}
+        ${isBot ? learnBar(p) : ''}
         <div class="felt">${opp ? tableHTML(v, me, opp, { newHand, flipMine, flipOpp, nameOf }) : inviteHTML(p)}</div>
-        ${h?.status === 'playing' ? `<div class="log">${logLine(h.log[h.log.length - 1], nameOf, h)}</div>` : ''}
+        ${learn ? coachHTML(v, opp, nameOf) : ''}
+        ${h?.status === 'playing' && !(learn && lastBotNote(h, opp)) ? `<div class="log">${logLine(h.log[h.log.length - 1], nameOf, h)}</div>` : ''}
         ${opp ? actionsHTML(v, rules) : ''}
       </section>
       <aside class="side">
+        ${learn && h?.status === 'done' && h.review ? reviewHTML(h, v.me, opp, nameOf) : ''}
         ${historyHTML(p, v.me, nameOf, rules)}
         ${rulesHTML(rules)}
       </aside>
@@ -396,6 +461,8 @@ function renderParty() {
   </main>`;
   bindChrome();
   app.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => act(b.dataset.a));
+  $('#learn-toggle')?.addEventListener('change', (e) => setLearning(e.target.checked));
+  if (learn && h?.coach) $(`[data-a="${h.coach.type}"]`)?.classList.add('suggest');
   $('#copy-link')?.addEventListener('click', () => copyText(inviteLink(p.id)));
   $('#share-link')?.addEventListener('click', () => navigator.share({ title: 'Teen Patti', text: 'Join my Teen Patti table', url: inviteLink(p.id) }).catch(() => {}));
 }
@@ -550,6 +617,72 @@ function rulesHTML(rules) {
       <ol><li>Trail — three of a kind</li><li>Pure sequence — straight flush</li><li>Sequence — straight (A‑K‑Q top, A‑2‑3 next)</li><li>Color — flush</li><li>Pair</li><li>High card</li></ol>
     </div>
   </details>`;
+}
+
+/* ================================================================== */
+/* Learning mode                                                      */
+/* ================================================================== */
+function learnBar(p) {
+  return `
+  <label class="learnbar">
+    <span class="lb-icon">${ICONS.bulb}</span>
+    <span><b>Learning mode</b><small>${p.learning ? 'Coach tips and bot reasoning are on' : 'Turn on to see why the bot plays and what you should do'}</small></span>
+    <input type="checkbox" id="learn-toggle" ${p.learning ? 'checked' : ''}><i class="switch"></i>
+  </label>`;
+}
+
+// The bot's most recent move this hand, if it came after the human's last move.
+function lastBotNote(h, opp) {
+  for (let i = h.log.length - 1; i >= 0; i--) {
+    const e = h.log[i];
+    if (!e.u) return null;
+    if (e.u === opp.id) return e.pub ? e : null;
+    if (e.t !== 'see') return null;
+  }
+  return null;
+}
+
+const ACT_TEXT = { see: 'Looked at cards', chaal: 'Chaal', raise: 'Raised', show: 'Show', pack: 'Packed' };
+const actText = (e) => `${ACT_TEXT[e.t] || e.t}${e.amt ? ` · ${e.amt}` : ''}`;
+
+function coachHTML(v, opp) {
+  const h = v.hand;
+  if (!h || h.status !== 'playing') return '';
+  const note = lastBotNote(h, opp);
+  const botBox = note ? `
+    <div class="coach bot-why">
+      <div class="coach-head">${avatar(opp, 22)}<span><b>${esc(opp.name)}</b> · ${esc(actText(note))}</span></div>
+      <p>${esc(note.pub)}</p>
+    </div>` : '';
+  let mine = '';
+  if (h.coach) {
+    const c = h.coach;
+    mine = `
+    <div class="coach">
+      <div class="coach-head"><span class="coach-badge">${ICONS.bulb}</span><span>Coach suggests <b>${esc(c.label)}${c.amount ? ` · ${c.amount}` : ''}</b></span></div>
+      <ul>${c.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
+    </div>`;
+  } else if (h.turn === opp.id) {
+    mine = `<div class="coach quiet"><span class="dots"><i></i><i></i><i></i></span> ${esc(opp.name)} is thinking…</div>`;
+  }
+  return `<div class="coach-wrap">${botBox}${mine}</div>`;
+}
+
+function reviewHTML(h, meId, opp, nameOf) {
+  const rows = h.review.map((e) => {
+    const isMe = e.u === meId;
+    let body = '';
+    if (isMe && e.adv) {
+      const agreed = e.adv.type === e.t;
+      body = `<span class="match ${agreed ? 'ok' : ''}">${agreed ? 'Matches the coach' : `Coach suggested: ${esc(e.adv.label)}`}</span>`;
+    } else if (!isMe && e.full) body = `<p>${esc(e.full)}</p>`;
+    return `<li class="rv ${isMe ? 'me' : ''}"><div class="rv-head"><b>${isMe ? 'You' : esc(opp.name)}</b> <span>${esc(actText(e))}</span></div>${body}</li>`;
+  }).join('');
+  return `
+  <div class="panel">
+    <div class="panel-head"><h3>Hand review</h3><span>#${h.no}</span></div>
+    <ol class="review">${rows}</ol>
+  </div>`;
 }
 
 /* ================================================================== */

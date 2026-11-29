@@ -5,6 +5,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
 const { createStore } = require('./store');
+const { HAND_NAMES, newDeck, evaluate, compare } = require('./cards');
+const { BOTS, BOT_FOR_LEVEL, isBot, decide, coach } = require('./bot');
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -12,6 +14,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const BOOT = 10;              // ante each player puts in at the start of a hand
 const MAX_STAKE = BOOT * 32;  // highest blind stake (seen players pay 2x)
 const POT_LIMIT = BOOT * 256; // reaching this forces a show
+const RULES = { boot: BOOT, maxStake: MAX_STAKE, potLimit: POT_LIMIT };
 
 /* ------------------------------------------------------------------ */
 /* Persistence (Supabase or local JSON file — see store.js)           */
@@ -42,7 +45,8 @@ const rid = (n) => crypto.randomBytes(n * 2).toString('base64url').replace(/[-_]
 /* ------------------------------------------------------------------ */
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
 const findByUsername = (u) => Object.values(db.users).find((x) => x.username === u.toLowerCase());
-const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, avatar: u.avatar || null });
+const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, avatar: u.avatar || null, ...(u.bot ? { bot: u.level } : {}) });
+const getUser = (id) => db.users[id] || BOTS[id];
 
 function newSession(uid) {
   const token = crypto.randomBytes(24).toString('hex');
@@ -58,42 +62,6 @@ function userFromToken(token) {
 /* ------------------------------------------------------------------ */
 /* Cards & hand ranking                                               */
 /* ------------------------------------------------------------------ */
-const HAND_NAMES = ['', 'High Card', 'Pair', 'Color', 'Sequence', 'Pure Sequence', 'Trail'];
-
-function newDeck() {
-  const d = [];
-  for (const s of ['s', 'h', 'd', 'c']) for (let r = 2; r <= 14; r++) d.push({ r, s });
-  for (let i = d.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(i + 1);
-    [d[i], d[j]] = [d[j], d[i]];
-  }
-  return d;
-}
-
-// Returns a comparable score array: [category, tiebreakers...]
-function evaluate(cards) {
-  const rs = cards.map((c) => c.r).sort((a, b) => b - a);
-  const flush = cards.every((c) => c.s === cards[0].s);
-  let seq = 0;
-  if (rs[0] === 14 && rs[1] === 13 && rs[2] === 12) seq = 100;     // A-K-Q (highest)
-  else if (rs[0] === 14 && rs[1] === 3 && rs[2] === 2) seq = 99;   // A-2-3 (second highest)
-  else if (rs[0] - 1 === rs[1] && rs[1] - 1 === rs[2]) seq = rs[0];
-  if (rs[0] === rs[2]) return [6, rs[0]];
-  if (seq && flush) return [5, seq];
-  if (seq) return [4, seq];
-  if (flush) return [3, ...rs];
-  if (rs[0] === rs[1]) return [2, rs[0], rs[2]];
-  if (rs[1] === rs[2]) return [2, rs[1], rs[0]];
-  return [1, ...rs];
-}
-function compare(a, b) {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const d = (a[i] || 0) - (b[i] || 0);
-    if (d) return d;
-  }
-  return 0;
-}
-
 /* ------------------------------------------------------------------ */
 /* Game engine                                                        */
 /* ------------------------------------------------------------------ */
@@ -198,17 +166,24 @@ function view(p, uid) {
     const theirs = h.status === 'done' && h.reveal ? h.cards[opp] : null;
     hand = {
       no: h.no, pot: h.pot, stake: h.stake, turn: h.turn, dealer: h.dealer, seen: h.seen, put: h.put,
-      status: h.status, result: h.result, log: h.log.slice(-14),
+      status: h.status, result: h.result,
+      log: h.log.slice(-14).map(({ full, ...e }) => (h.status === 'done' ? { ...e, full } : e)),
       myCards: mine, myRank: mine ? HAND_NAMES[evaluate(mine)[0]] : null,
       oppCards: theirs, oppRank: theirs ? HAND_NAMES[evaluate(theirs)[0]] : null,
     };
+    if (p.bot && p.learning) {
+      if (h.status === 'playing' && h.turn === uid) hand.coach = coach(h, uid, opp, getUser(opp).name, RULES);
+      if (h.status === 'done') hand.review = h.log.filter((e) => e.u).map((e) => ({ u: e.u, t: e.t, amt: e.amt, full: e.full, adv: e.adv }));
+    }
   }
   return {
     me: uid,
-    rules: { boot: BOOT, maxStake: MAX_STAKE, potLimit: POT_LIMIT, handNames: HAND_NAMES },
+    rules: { ...RULES, handNames: HAND_NAMES },
     party: {
       id: p.id, createdAt: p.createdAt, played: p.played,
-      members: p.members.map((m) => ({ ...publicUser(db.users[m]), online: isOnline(p.id, m), ...p.stats[m] })),
+      members: p.members.map((m) => ({ ...publicUser(getUser(m)), online: isBot(m) || isOnline(p.id, m), ...p.stats[m] })),
+      bot: p.bot || null,
+      learning: !!p.learning,
       history: p.history.slice(-150),
     },
     hand,
@@ -217,9 +192,9 @@ function view(p, uid) {
 
 function partySummary(p, uid) {
   const opp = other(p, uid);
-  const ou = opp && db.users[opp];
+  const ou = opp && getUser(opp);
   return {
-    id: p.id, played: p.played, createdAt: p.createdAt,
+    id: p.id, played: p.played, createdAt: p.createdAt, bot: p.bot || null,
     lastAt: p.history.length ? p.history[p.history.length - 1].at : p.createdAt,
     me: p.stats[uid],
     opponent: ou ? { ...publicUser(ou), ...p.stats[opp] } : null,
@@ -300,10 +275,23 @@ app.patch('/api/me', auth, (req, res) => {
 });
 
 app.post('/api/parties', auth, (req, res) => {
+  const uid = req.user.id;
+  const botId = req.body.bot ? BOT_FOR_LEVEL[req.body.bot] : null;
+  if (req.body.bot && !botId) return res.status(400).json({ error: 'Unknown bot level' });
+  if (botId) {
+    // One table per bot level, so the score against each bot keeps building up.
+    const existing = Object.values(db.parties).find((p) => p.bot === req.body.bot && p.members[0] === uid);
+    if (existing) {
+      if (typeof req.body.learning === 'boolean') { existing.learning = req.body.learning; save(); }
+      return res.json({ id: existing.id });
+    }
+  }
   const p = {
-    id: rid(10), createdAt: Date.now(), createdBy: req.user.id,
-    members: [req.user.id], stats: { [req.user.id]: { chips: 0, wins: 0 } },
+    id: rid(10), createdAt: Date.now(), createdBy: uid,
+    members: botId ? [uid, botId] : [uid],
+    stats: botId ? { [uid]: { chips: 0, wins: 0 }, [botId]: { chips: 0, wins: 0 } } : { [uid]: { chips: 0, wins: 0 } },
     played: 0, dealer: null, hand: null, history: [],
+    ...(botId ? { bot: req.body.bot, learning: req.body.learning !== false } : {}),
   };
   db.parties[p.id] = p;
   save();
@@ -315,6 +303,7 @@ app.post('/api/parties/:id/join', auth, (req, res) => {
   if (!p) return res.status(404).json({ error: 'This table does not exist' });
   const uid = req.user.id;
   if (!p.members.includes(uid)) {
+    if (p.bot) return res.status(403).json({ error: 'This is a private practice table' });
     if (p.members.length >= 2) return res.status(403).json({ error: 'This table is private — it already has two players' });
     p.members.push(uid);
     p.stats[uid] = { chips: 0, wins: 0 };
@@ -334,6 +323,32 @@ async function broadcast(pid) {
   if (!p) return;
   const sockets = await io.in('p:' + pid).fetchSockets();
   for (const s of sockets) s.emit('state', view(p, s.data.uid));
+}
+
+const botTimers = new Map(); // partyId -> timeout
+function scheduleBot(p) {
+  const h = p.hand;
+  if (!p.bot || !h || h.status !== 'playing' || !isBot(h.turn) || botTimers.has(p.id)) return;
+  const botId = h.turn;
+  const delay = process.env.BOT_FAST ? 5 : 900 + Math.random() * 900; // BOT_FAST is for automated tests
+  botTimers.set(p.id, setTimeout(() => {
+    botTimers.delete(p.id);
+    const hand = p.hand;
+    if (!hand || hand.status !== 'playing' || hand.turn !== botId) return;
+    const human = other(p, botId);
+    const d = decide(hand, botId, human, getUser(human).name, RULES);
+    try {
+      act(p, botId, d.type);
+    } catch (e) {
+      console.error('Bot move failed:', e.message);
+      act(p, botId, 'chaal');
+    }
+    const e = hand.log[hand.log.length - 1];
+    if (e.u === botId) { e.pub = d.pub; e.full = d.full; }
+    save();
+    broadcast(p.id);
+    scheduleBot(p); // e.g. after looking at its cards it still has to bet
+  }, delay));
 }
 
 function setPresence(pid, uid, delta) {
@@ -364,6 +379,7 @@ io.on('connection', (socket) => {
     }
     reply(ack, { ok: true });
     broadcast(pid);
+    scheduleBot(p);
   });
 
   socket.on('leave', (pid) => {
@@ -377,11 +393,28 @@ io.on('connection', (socket) => {
   socket.on('act', ({ pid, type } = {}, ack) => {
     const p = db.parties[pid];
     if (!p || !p.members.includes(uid)) return reply(ack, { error: 'You are not part of this table' });
+    const h = p.hand;
+    const advice = p.bot && p.learning && h && h.status === 'playing' && h.turn === uid && type !== 'deal'
+      ? coach(h, uid, other(p, uid), getUser(other(p, uid)).name, RULES) : null;
     try {
       act(p, uid, type);
     } catch (e) {
       return reply(ack, { error: e.message });
     }
+    if (advice) {
+      const e = p.hand.log[p.hand.log.length - 1];
+      if (e.u === uid) e.adv = { type: advice.type, label: advice.label };
+    }
+    save();
+    reply(ack, { ok: true });
+    broadcast(pid);
+    scheduleBot(p);
+  });
+
+  socket.on('settings', ({ pid, learning } = {}, ack) => {
+    const p = db.parties[pid];
+    if (!p || !p.members.includes(uid) || !p.bot) return reply(ack, { error: 'Not available here' });
+    p.learning = !!learning;
     save();
     reply(ack, { ok: true });
     broadcast(pid);

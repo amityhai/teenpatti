@@ -25,6 +25,26 @@ after ~15 minutes idle; the first visit afterwards takes about 30–60 seconds t
 
 Environment variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `PORT`, `DATA_DIR` (file mode only).
 
+## Practice against a bot
+
+*Play vs bot* on the home screen opens a private table against one of three bots:
+
+| Level | Bot | Style |
+|---|---|---|
+| Easy | Rookie | Plays by gut, calls too much, rarely folds |
+| Medium | Ace | Weighs hand strength against pot odds, with some randomness |
+| Hard | Maestro | Reads your betting, stays blind longer, bluffs and slow-plays (tuned by simulation) |
+
+Bots only use what a player in their seat would know: their own cards and the public betting.
+
+**Learning mode** (toggle on the table): on your turn a coach suggests a move with reasons
+(hand strength, what the bot's betting suggests, win chance, pot odds). When the bot moves you
+see a short reason that never gives away its cards; after the hand, a review shows the bot's full
+reasoning and whether each of your moves matched the coach.
+
+In 20,000-hand simulations, following the coach wins about +85 chips/hand against Easy and +20
+against Medium, and breaks even against Hard.
+
 ## Rules used
 
 Boot 10 each. Players start blind; blind bets the stake, seen bets 2× the stake. Raise doubles
