@@ -1,0 +1,621 @@
+'use strict';
+
+/* ================================================================== */
+/* State & helpers                                                    */
+/* ================================================================== */
+const S = {
+  token: lsGet('tp_token'),
+  me: null,
+  parties: [],
+  socket: null,
+  pid: null,
+  view: null,
+  joinError: null,
+  lastHandNo: null,
+  lastMySeen: false,
+  lastReveal: false,
+  wasMyTurn: false,
+};
+
+function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $('#app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString();
+const sign = (n) => (n > 0 ? 'pos' : n < 0 ? 'neg' : '');
+const routePid = () => (location.pathname.match(/^\/p\/([A-Za-z0-9]+)/) || [])[1] || null;
+const inviteLink = (pid) => `${location.origin}/p/${pid}`;
+
+function timeAgo(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 45) return 'just now';
+  const m = Math.round(s / 60); if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60); if (h < 24) return `${h}h ago`;
+  const d = Math.round(h / 24); if (d < 7) return `${d}d ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+const ICONS = {
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+  user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+  exit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 17l-5-5 5-5M5 12h11"/></svg>',
+  logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 17l5-5-5-5M20 12H9"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  chev: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
+  arrow: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+};
+
+function hue(str) { let h = 0; for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function initials(name) { return esc(String(name || '?').trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()); }
+function avatar(u, size = 36, online) {
+  const inner = u?.avatar ? `<img src="${esc(u.avatar)}" alt="">` : initials(u?.name);
+  const a = `<div class="avatar" style="--s:${size}px;--h:${hue(u?.id || u?.name)}">${inner}</div>`;
+  if (online === undefined) return a;
+  return `<div class="avatar-wrap">${a}<span class="presence ${online ? 'on' : ''}" title="${online ? 'Online' : 'Offline'}"></span></div>`;
+}
+
+function toast(msg, err = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (err ? ' err' : '');
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && S.token && path !== '/login') { signOutLocal(); throw new Error('Session expired — please sign in again'); }
+  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  return data;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast('Link copied'); }
+  catch { window.prompt('Copy this link', text); }
+}
+
+/* ================================================================== */
+/* Boot & routing                                                     */
+/* ================================================================== */
+async function boot() {
+  if (!S.token) return renderAuth();
+  app.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    const d = await api('/me');
+    S.me = d.user; S.parties = d.parties;
+  } catch { return renderAuth(); }
+  connectSocket();
+  const pid = routePid();
+  pid ? openParty(pid) : renderHome();
+}
+
+window.addEventListener('popstate', () => {
+  if (!S.me) return renderAuth();
+  const pid = routePid();
+  if (pid) openParty(pid, false); else exitParty(false);
+});
+
+document.addEventListener('click', (e) => {
+  const menu = $('.menu');
+  if (menu && !e.target.closest('.menu-anchor')) menu.remove();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeModal(); $('.menu')?.remove(); } });
+
+/* ================================================================== */
+/* Auth                                                               */
+/* ================================================================== */
+function renderAuth(mode = 'login') {
+  const invited = !!routePid();
+  document.title = 'Teen Patti · Private Table';
+  app.innerHTML = `
+  <main class="auth">
+    <div class="auth-card">
+      <div class="auth-mark"><div class="fan"><i></i><i></i><i>♥&#xFE0E;</i></div></div>
+      <h1>Teen Patti</h1>
+      <p class="sub">A private table for two.</p>
+      ${invited ? `<div class="invite-note">${ICONS.link.replace('<svg', '<svg width="18" height="18"')}<span>You've been invited to a table. Sign in or create an account to take your seat.</span></div>` : ''}
+      <div class="tabs">
+        <button data-mode="login" class="${mode === 'login' ? 'on' : ''}">Sign in</button>
+        <button data-mode="signup" class="${mode === 'signup' ? 'on' : ''}">Create account</button>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <label class="field"><span>Username</span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        ${mode === 'signup' ? '<label class="field"><span>Display name</span><input name="name" maxlength="24" placeholder="How your friend sees you"></label>' : ''}
+        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" required></label>
+        <div class="form-error" id="auth-err"></div>
+        <button class="btn primary block" type="submit">${mode === 'signup' ? 'Create account' : 'Sign in'}</button>
+      </form>
+    </div>
+  </main>`;
+  app.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => renderAuth(b.dataset.mode));
+  $('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const btn = e.target.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const d = await api(mode === 'signup' ? '/signup' : '/login', { method: 'POST', body: f });
+      S.token = d.token; lsSet('tp_token', d.token);
+      boot();
+    } catch (err) {
+      $('#auth-err').textContent = err.message;
+      btn.disabled = false;
+    }
+  };
+  $('#auth-form input').focus();
+}
+
+async function logout() {
+  try { await api('/logout', { method: 'POST' }); } catch {}
+  signOutLocal();
+  history.pushState(null, '', '/');
+  renderAuth();
+  toast('Signed out');
+}
+
+function signOutLocal() {
+  S.token = null; lsSet('tp_token', null);
+  S.me = null; S.parties = []; S.pid = null; S.view = null;
+  if (S.socket) { S.socket.disconnect(); S.socket = null; }
+}
+
+/* ================================================================== */
+/* Socket                                                             */
+/* ================================================================== */
+function connectSocket() {
+  if (S.socket) return;
+  const s = io({ auth: { token: S.token } });
+  S.socket = s;
+  s.on('connect', () => { setConn(true); if (S.pid) joinRoom(); });
+  s.on('disconnect', () => setConn(false));
+  s.on('connect_error', (e) => {
+    if (e.message === 'unauthorized') { signOutLocal(); renderAuth(); }
+    else setConn(false);
+  });
+  s.on('state', (v) => {
+    if (v.party.id !== S.pid) return;
+    S.view = v;
+    renderParty();
+  });
+}
+
+function setConn(ok) {
+  let el = $('.conn');
+  if (ok || !S.me) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.className = 'conn'; el.textContent = 'Reconnecting…'; document.body.appendChild(el); }
+}
+
+function joinRoom() {
+  S.socket.emit('join', S.pid, (r) => {
+    if (r?.error) { S.joinError = r.error; renderParty(); }
+  });
+}
+
+function act(type) {
+  if (!S.socket?.connected) return toast('Not connected', true);
+  S.socket.emit('act', { pid: S.pid, type }, (r) => { if (r?.error) toast(r.error, true); });
+}
+
+/* ================================================================== */
+/* Shared chrome                                                      */
+/* ================================================================== */
+function topbar({ title, subtitle, back } = {}) {
+  return `
+  <header class="topbar">
+    ${back ? `<button class="icon-btn" data-act="exit" title="Back to tables" aria-label="Back">${ICONS.back}</button>` : ''}
+    <div class="title">
+      ${title ? `<div class="brand">${title}</div>${subtitle ? `<small>${subtitle}</small>` : ''}` : `<div class="brand">Teen Patti <span class="suit">♠&#xFE0E;</span></div>`}
+    </div>
+    <button class="icon-btn" data-act="refresh" title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
+    <div class="menu-anchor">
+      <button class="me-btn" data-act="menu" aria-label="Account menu">${avatar(S.me, 34)}</button>
+    </div>
+  </header>`;
+}
+
+function bindChrome() {
+  app.querySelectorAll('[data-act]').forEach((el) => {
+    const a = el.dataset.act;
+    if (a === 'exit') el.onclick = () => exitParty();
+    if (a === 'refresh') el.onclick = () => refresh(el);
+    if (a === 'menu') el.onclick = (e) => { e.stopPropagation(); toggleMenu(el.parentElement); };
+  });
+}
+
+function toggleMenu(anchor) {
+  const existing = $('.menu', anchor);
+  if (existing) return existing.remove();
+  const m = document.createElement('div');
+  m.className = 'menu';
+  m.innerHTML = `
+    <div class="who"><b>${esc(S.me.name)}</b><span>@${esc(S.me.username)}</span></div>
+    <button data-m="profile">${ICONS.user} Edit profile</button>
+    <button data-m="refresh">${ICONS.refresh} Refresh</button>
+    ${S.pid ? `<button data-m="invite">${ICONS.link} Copy table link</button><button data-m="exit">${ICONS.exit} Exit table</button>` : ''}
+    <button data-m="logout" class="danger">${ICONS.logout} Log out</button>`;
+  m.onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    m.remove();
+    ({ profile: openProfile, refresh: () => refresh($('[data-act=refresh]')), invite: () => copyText(inviteLink(S.pid)), exit: () => exitParty(), logout })[b.dataset.m]?.();
+  };
+  anchor.appendChild(m);
+}
+
+async function refresh(btn) {
+  if (btn) { btn.classList.remove('spin'); void btn.offsetWidth; btn.classList.add('spin'); }
+  try {
+    const d = await api('/me');
+    S.me = d.user; S.parties = d.parties;
+  } catch (e) { return toast(e.message, true); }
+  if (!S.socket?.connected) S.socket?.connect();
+  if (S.pid) { S.joinError = null; joinRoom(); } else renderHome();
+}
+
+/* ================================================================== */
+/* Home                                                               */
+/* ================================================================== */
+function renderHome() {
+  document.title = 'Teen Patti · Private Table';
+  const rows = S.parties.map((p) => {
+    const o = p.opponent;
+    const chips = p.me?.chips || 0;
+    return `
+    <button class="table-row" data-pid="${p.id}">
+      ${o ? avatar(o, 44) : `<div class="avatar" style="--s:44px;--h:40">?</div>`}
+      <div class="info">
+        <b>${o ? `You vs ${esc(o.name)}` : 'Waiting for your friend'}</b>
+        <span>${p.played} game${p.played === 1 ? '' : 's'} · ${o ? `${p.me.wins}–${o.wins}` : 'share the link to invite'} · ${timeAgo(p.lastAt)}</span>
+      </div>
+      <div class="score"><b class="${sign(chips)}">${fmt(chips)}</b><span>chips</span></div>
+      <span class="muted">${ICONS.arrow}</span>
+    </button>`;
+  }).join('');
+
+  app.innerHTML = `
+  ${topbar()}
+  <main class="wrap narrow">
+    <div class="home-head">
+      <div><h1>Your tables</h1><p>Hello, ${esc(S.me.name)}. Each table is private to you and one friend.</p></div>
+      <button class="btn primary" id="new-table">${ICONS.plus.replace('<svg', '<svg width="16" height="16"')} New table</button>
+    </div>
+    ${rows ? `<div class="tables">${rows}</div>` : `
+      <div class="empty">
+        <h3>No tables yet</h3>
+        <p>Create a table, send the link to your friend, and every hand you play will be kept here.</p>
+      </div>`}
+  </main>`;
+  bindChrome();
+  $('#new-table').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const { id } = await api('/parties', { method: 'POST' });
+      openParty(id);
+    } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
+  };
+  app.querySelectorAll('[data-pid]').forEach((b) => b.onclick = () => openParty(b.dataset.pid));
+}
+
+/* ================================================================== */
+/* Party                                                              */
+/* ================================================================== */
+async function openParty(pid, push = true) {
+  if (S.pid && S.pid !== pid) S.socket?.emit('leave', S.pid);
+  if (push && location.pathname !== `/p/${pid}`) history.pushState(null, '', `/p/${pid}`);
+  S.pid = pid; S.view = null; S.joinError = null; S.lastHandNo = null;
+  app.innerHTML = `${topbar({ title: 'Table', back: true })}<div class="loading">Taking your seat…</div>`;
+  bindChrome();
+  try {
+    await api(`/parties/${pid}/join`, { method: 'POST' });
+  } catch (e) {
+    S.joinError = e.message;
+    return renderParty();
+  }
+  connectSocket();
+  if (S.socket.connected) joinRoom();
+}
+
+async function exitParty(push = true) {
+  if (S.pid) S.socket?.emit('leave', S.pid);
+  S.pid = null; S.view = null; S.joinError = null;
+  if (push) history.pushState(null, '', '/');
+  try { const d = await api('/me'); S.me = d.user; S.parties = d.parties; } catch {}
+  renderHome();
+}
+
+const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
+const RANK = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
+const VS = '︎';
+
+function cardHTML(c, i) {
+  if (c === 'ghost') return `<div class="card ghost" style="--i:${i}"></div>`;
+  if (!c) return `<div class="card back" style="--i:${i}"></div>`;
+  const r = RANK[c.r] || c.r, s = SUIT[c.s] + VS;
+  return `<div class="card ${c.s === 'h' || c.s === 'd' ? 'red' : ''}" style="--i:${i}">
+    <span class="c-tl">${r}<small>${s}</small></span><span class="c-mid">${s}</span><span class="c-br">${r}<small>${s}</small></span></div>`;
+}
+const miniCards = (cards) => cards.map((c) => `<span class="${c.s === 'h' || c.s === 'd' ? 'r' : ''}">${RANK[c.r] || c.r}${SUIT[c.s]}${VS}</span>`).join(' ');
+
+function renderParty() {
+  if (S.joinError) {
+    document.title = 'Teen Patti · Private Table';
+    app.innerHTML = `${topbar({ title: 'Table', back: true })}
+      <main class="wrap narrow"><div class="empty" style="margin-top:24px">
+        <h3>Can't open this table</h3><p>${esc(S.joinError)}</p>
+        <p style="margin-top:18px"><button class="btn" data-act="exit">Back to your tables</button></p>
+      </div></main>`;
+    return bindChrome();
+  }
+  const v = S.view;
+  if (!v) return;
+  const { party: p, hand: h, rules } = v;
+  const me = p.members.find((m) => m.id === v.me);
+  const opp = p.members.find((m) => m.id !== v.me);
+  S.me = { ...S.me, name: me.name, avatar: me.avatar };
+  const nameOf = (id) => (id === v.me ? 'You' : opp?.name || 'Friend');
+
+  const myTurn = h?.status === 'playing' && h.turn === v.me;
+  document.title = (myTurn ? '● Your turn · ' : '') + 'Teen Patti';
+  if (myTurn && !S.wasMyTurn) navigator.vibrate?.(25);
+  S.wasMyTurn = myTurn;
+
+  // Animation flags
+  const newHand = h && h.no !== S.lastHandNo && h.status === 'playing' && S.lastHandNo !== null;
+  const firstRender = S.lastHandNo === null;
+  const mySeenNow = !!h?.myCards;
+  const flipMine = h && mySeenNow && !S.lastMySeen && !firstRender && !newHand;
+  const revealNow = !!h?.oppCards;
+  const flipOpp = revealNow && !S.lastReveal && !firstRender;
+  S.lastHandNo = h ? h.no : 0; S.lastMySeen = mySeenNow; S.lastReveal = revealNow;
+
+  const subtitle = opp ? `You vs ${esc(opp.name)} · ${p.played} game${p.played === 1 ? '' : 's'}` : 'Waiting for your friend';
+
+  app.innerHTML = `
+  ${topbar({ title: opp ? `vs ${esc(opp.name)}` : 'New table', subtitle, back: true })}
+  <main class="wrap">
+    <div class="party">
+      <section>
+        ${scoreboard(me, opp, p)}
+        <div class="felt">${opp ? tableHTML(v, me, opp, { newHand, flipMine, flipOpp, nameOf }) : inviteHTML(p)}</div>
+        ${h?.status === 'playing' ? `<div class="log">${logLine(h.log[h.log.length - 1], nameOf, h)}</div>` : ''}
+        ${opp ? actionsHTML(v, rules) : ''}
+      </section>
+      <aside class="side">
+        ${historyHTML(p, v.me, nameOf, rules)}
+        ${rulesHTML(rules)}
+      </aside>
+    </div>
+  </main>`;
+  bindChrome();
+  app.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => act(b.dataset.a));
+  $('#copy-link')?.addEventListener('click', () => copyText(inviteLink(p.id)));
+  $('#share-link')?.addEventListener('click', () => navigator.share({ title: 'Teen Patti', text: 'Join my Teen Patti table', url: inviteLink(p.id) }).catch(() => {}));
+}
+
+function scoreboard(me, opp, p) {
+  const block = (u, right) => u ? `
+    <div class="sb-player ${right ? 'right' : ''}">
+      ${avatar(u, 38, u.online)}
+      <div class="meta"><b>${u.id === S.view.me ? 'You' : esc(u.name)}</b><span>${u.wins} win${u.wins === 1 ? '' : 's'}</span></div>
+      <div class="sb-chips ${sign(u.chips)}" style="margin-${right ? 'right' : 'left'}:auto">${fmt(u.chips)}</div>
+    </div>` : `<div class="sb-player right"><div class="avatar" style="--s:38px">?</div><div class="meta"><b>Empty seat</b><span>Invite a friend</span></div></div>`;
+  return `<div class="scoreboard">${block(me)}<div class="sb-mid"><b>${p.played}</b><span>Games</span></div>${block(opp, true)}</div>`;
+}
+
+function inviteHTML(p) {
+  const link = inviteLink(p.id);
+  return `
+  <div class="invite">
+    <div class="cards">${[0, 1, 2].map((i) => cardHTML(null, i)).join('')}</div>
+    <h2>Invite your friend</h2>
+    <p>Send this link. The first person to open it takes the other seat — after that, the table is locked to just the two of you.</p>
+    <div class="link-box"><code>${esc(link)}</code><button class="btn primary" id="copy-link">Copy</button></div>
+    ${navigator.share ? '<button class="btn ghost" id="share-link">Share…</button>' : ''}
+  </div>`;
+}
+
+function seatTag(h, uid) {
+  if (!h) return 'Ready';
+  if (h.status === 'done') {
+    const r = h.result;
+    if (r.reason === 'pack' && r.winner !== uid) return 'Packed';
+    return r.winner === uid ? '<em>Winner</em>' : r.winner == null ? 'Split' : 'Lost';
+  }
+  const parts = [h.seen[uid] ? 'Seen' : 'Blind', `in ${h.put[uid]}`];
+  if (h.dealer === uid) parts.push('Dealer');
+  if (h.turn === uid) parts.unshift('<em>Turn</em>');
+  return parts.join(' · ');
+}
+
+function tableHTML(v, me, opp, { newHand, flipMine, flipOpp, nameOf }) {
+  const h = v.hand;
+  const oppPacked = h?.status === 'done' && h.result.reason === 'pack' && h.result.winner === me.id;
+  const mePacked = h?.status === 'done' && h.result.reason === 'pack' && h.result.winner === opp.id;
+  const oppCards = !h ? ['ghost', 'ghost', 'ghost'] : h.oppCards || [null, null, null];
+  const myCards = !h ? ['ghost', 'ghost', 'ghost'] : h.myCards || [null, null, null];
+
+  let center;
+  if (!h) {
+    center = `<div class="pot-label">Table ready</div><div class="result-title">Shall we?</div><div class="result-sub">Boot is ${v.rules.boot} chips each. Deal to begin.</div>`;
+  } else if (h.status === 'done') {
+    const r = h.result;
+    const title = r.winner == null ? 'Split pot' : r.winner === v.me ? 'You win' : `${esc(opp.name)} wins`;
+    let sub;
+    if (r.reason === 'pack') sub = `${r.winner === v.me ? esc(opp.name) : 'You'} packed`;
+    else {
+      const a = r.ranks[r.winner || v.me], b = r.ranks[r.winner ? (r.winner === v.me ? opp.id : v.me) : opp.id];
+      const names = v.rules.handNames;
+      sub = (r.reason === 'limit' ? 'Pot limit reached · ' : 'Show · ') + (r.winner == null ? `Both ${names[a]}` : `${names[a]} beats ${names[b]}`);
+    }
+    const net = r.net[v.me];
+    center = `<div class="result-title">${title}</div><div class="result-sub">${sub}</div><div class="chip-pill">Pot ${h.pot} · <span class="${sign(net)}">${fmt(net)}</span></div>`;
+  } else {
+    const myTurn = h.turn === v.me;
+    center = `<div class="pot-label">Pot</div><div class="pot">${h.pot.toLocaleString()}</div>
+      <div class="pot-meta">Stake ${h.stake} · Hand #${h.no}</div>
+      <div class="status-line">${myTurn ? '<span style="color:var(--gold-2)">Your move</span>' : `Waiting for ${esc(opp.name)}…`}</div>`;
+  }
+
+  const cls = (packed, flip) => ['cards', newHand ? 'deal' : '', flip ? 'flip' : '', packed ? 'packed' : ''].join(' ');
+  return `
+    <div class="seat ${h?.turn === opp.id ? 'turn' : ''}">
+      <div class="seat-info">${avatar(opp, 34, opp.online)}<div><div class="nm">${esc(opp.name)}</div><div class="tag">${seatTag(h, opp.id)}</div></div></div>
+      <div class="${cls(oppPacked, flipOpp)}" style="--d:0ms">${oppCards.map(cardHTML).join('')}</div>
+      <div class="rank-label">${h?.oppRank ? esc(h.oppRank) : ''}</div>
+    </div>
+    <div class="center">${center}</div>
+    <div class="seat ${h?.turn === me.id ? 'turn' : ''}">
+      <div class="rank-label">${h?.myRank ? esc(h.myRank) : ''}</div>
+      <div class="${cls(mePacked, flipMine)}" style="--d:45ms">${myCards.map(cardHTML).join('')}</div>
+      <div class="seat-info">${avatar(me, 34, true)}<div><div class="nm">You</div><div class="tag">${seatTag(h, me.id)}</div></div></div>
+    </div>`;
+}
+
+function actionsHTML(v, rules) {
+  const h = v.hand;
+  if (!h || h.status === 'done') {
+    return `<div class="actions"><button class="btn primary wide" data-a="deal">${h ? 'Deal next hand' : 'Deal cards'}</button></div>`;
+  }
+  const me = v.me;
+  const myTurn = h.turn === me;
+  const seen = h.seen[me];
+  const call = seen ? h.stake * 2 : h.stake;
+  const canRaise = h.stake * 2 <= rules.maxStake;
+  const raise = seen ? h.stake * 4 : h.stake * 2;
+  const d = myTurn ? '' : 'disabled';
+  return `
+  <div class="actions">
+    <button class="btn danger" data-a="pack">Pack<span class="amt">fold</span></button>
+    ${seen ? '' : '<button class="btn" data-a="see">See<span class="amt">cards</span></button>'}
+    <button class="btn" data-a="show" ${d}>Show<span class="amt">${call}</span></button>
+    <button class="btn" data-a="raise" ${myTurn && canRaise ? '' : 'disabled'}>Raise<span class="amt">${canRaise ? raise : 'max'}</span></button>
+    <button class="btn primary" data-a="chaal" ${d}>${seen ? 'Chaal' : 'Blind'}<span class="amt">${call}</span></button>
+  </div>`;
+}
+
+function logLine(e, nameOf) {
+  if (!e) return '';
+  const n = esc(nameOf(e.u));
+  switch (e.t) {
+    case 'boot': return `New hand · boot ${e.amt} each`;
+    case 'see': return `${n} ${e.u === S.view.me ? 'saw your' : 'saw their'} cards`;
+    case 'chaal': return `${n} played ${e.amt}`;
+    case 'raise': return `${n} raised · paid ${e.amt}`;
+    case 'show': return `${n} asked for a show`;
+    case 'pack': return `${n} packed`;
+    default: return '';
+  }
+}
+
+function historyHTML(p, meId, nameOf, rules) {
+  const items = [...p.history].reverse().map((g) => {
+    const net = g.net[meId];
+    const title = g.winner == null ? 'Split pot' : g.winner === meId ? 'You won' : `${esc(nameOf(g.winner))} won`;
+    let detail;
+    if (g.reason === 'pack') detail = `${esc(nameOf(Object.keys(g.net).find((id) => id !== g.winner)))} packed`;
+    else {
+      const oppId = Object.keys(g.net).find((id) => id !== meId);
+      detail = `<span class="mini">${miniCards(g.cards[meId])}</span> vs <span class="mini">${miniCards(g.cards[oppId])}</span>`;
+    }
+    return `<li class="h-row">
+      <div class="h-no">#${g.no}</div>
+      <div class="h-main"><b>${title}</b><span>${detail}</span><span>${g.reason === 'pack' ? 'Pack' : g.reason === 'limit' ? 'Pot limit' : 'Show'} · pot ${g.pot} · ${timeAgo(g.at)}</span></div>
+      <div class="h-net ${sign(net)}">${fmt(net)}</div>
+    </li>`;
+  }).join('');
+  return `
+  <div class="panel">
+    <div class="panel-head"><h3>History</h3><span>${p.played} played</span></div>
+    ${items ? `<ul class="history">${items}</ul>` : '<div class="h-empty">Hands you play will appear here.</div>'}
+  </div>`;
+}
+
+function rulesHTML(rules) {
+  return `
+  <details class="panel">
+    <summary class="panel-head"><h3>How to play</h3><span class="chev">${ICONS.chev}</span></summary>
+    <div class="rules">
+      <p>Both players put in a <b>boot of ${rules.boot}</b>. You start <b>blind</b>; tap <b>See</b> to look at your cards.</p>
+      <p>Blind players bet the stake; seen players bet <b>double</b>. <b>Raise</b> doubles the stake. <b>Show</b> pays the bet and compares hands. <b>Pack</b> folds.</p>
+      <p>When the pot reaches ${rules.potLimit}, cards are shown automatically.</p>
+      <p><b>Hands, high to low</b></p>
+      <ol><li>Trail — three of a kind</li><li>Pure sequence — straight flush</li><li>Sequence — straight (A‑K‑Q top, A‑2‑3 next)</li><li>Color — flush</li><li>Pair</li><li>High card</li></ol>
+    </div>
+  </details>`;
+}
+
+/* ================================================================== */
+/* Profile                                                            */
+/* ================================================================== */
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function openProfile() {
+  let pending = S.me.avatar; // data URL or null
+  const root = $('#modal-root');
+  root.innerHTML = `
+  <div class="modal-bg">
+    <form class="modal" id="profile-form">
+      <h2>Your profile</h2>
+      <div class="profile-pic">
+        <div id="pp-preview">${avatar({ ...S.me, avatar: pending }, 76)}</div>
+        <div class="btns">
+          <label class="btn">Change photo<input type="file" accept="image/*" id="pp-file" hidden></label>
+          <button type="button" class="btn ghost" id="pp-remove">Remove</button>
+        </div>
+      </div>
+      <label class="field"><span>Display name</span><input name="name" maxlength="24" value="${esc(S.me.name)}" required></label>
+      <label class="field"><span>Username</span><input value="@${esc(S.me.username)}" disabled></label>
+      <div class="form-error" id="pp-err"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="pp-cancel">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </div>`;
+  const preview = () => { $('#pp-preview').innerHTML = avatar({ ...S.me, avatar: pending }, 76); };
+  $('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) closeModal(); };
+  $('#pp-cancel').onclick = closeModal;
+  $('#pp-remove').onclick = () => { pending = null; preview(); };
+  $('#pp-file').onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try { pending = await resizeImage(file); preview(); }
+    catch { $('#pp-err').textContent = 'Could not read that image'; }
+  };
+  $('#profile-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+    try {
+      const d = await api('/me', { method: 'PATCH', body: { name: e.target.name.value, avatar: pending } });
+      S.me = d.user;
+      closeModal();
+      toast('Profile updated');
+      if (!S.pid) renderHome();
+    } catch (err) { $('#pp-err').textContent = err.message; btn.disabled = false; }
+  };
+}
+
+function resizeImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const size = 256, c = document.createElement('canvas');
+      c.width = c.height = size;
+      const m = Math.min(img.width, img.height);
+      c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, size, size);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+boot();

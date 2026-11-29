@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: teenpatti
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: SUPABASE_URL
+        value: https://oevibkyeoukazrpzeeqv.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false   # paste the secret key in the Render dashboard; never commit it
