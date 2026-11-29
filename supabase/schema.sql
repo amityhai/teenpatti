@@ -24,3 +24,7 @@ create table if not exists public.tp_parties (
 alter table public.tp_users    enable row level security;
 alter table public.tp_sessions enable row level security;
 alter table public.tp_parties  enable row level security;
+
+-- Newer Supabase projects don't grant API roles access to new tables automatically.
+-- Give only the server's service_role key access (anon/authenticated get nothing).
+grant select, insert, update, delete on public.tp_users, public.tp_sessions, public.tp_parties to service_role;
