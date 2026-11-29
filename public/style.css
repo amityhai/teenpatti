@@ -428,3 +428,4 @@ input:focus-visible + .switch { outline: 2px solid var(--gold); outline-offset: 
 .match { display: inline-block; margin-top: 6px; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: rgba(217, 119, 111, .1); color: var(--neg); }
 .match.ok { background: rgba(127, 191, 152, .1); color: var(--pos); }
 @media (max-width: 640px) { .head-btns { width: 100%; } .head-btns .btn { flex: 1; } }
+.icon-btn[data-act="mute"]:not(.on) { color: var(--faint); }

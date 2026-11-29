@@ -166,7 +166,7 @@ function view(p, uid) {
     const theirs = h.status === 'done' && h.reveal ? h.cards[opp] : null;
     hand = {
       no: h.no, pot: h.pot, stake: h.stake, turn: h.turn, dealer: h.dealer, seen: h.seen, put: h.put,
-      status: h.status, result: h.result,
+      status: h.status, result: h.result, logCount: h.log.length,
       log: h.log.slice(-14).map(({ full, ...e }) => (h.status === 'done' ? { ...e, full } : e)),
       myCards: mine, myRank: mine ? HAND_NAMES[evaluate(mine)[0]] : null,
       oppCards: theirs, oppRank: theirs ? HAND_NAMES[evaluate(theirs)[0]] : null,

@@ -46,6 +46,8 @@ const ICONS = {
   link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
   bot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="13" r="1" fill="currentColor"/><circle cx="14.5" cy="13" r="1" fill="currentColor"/></svg>',
   bulb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>',
+  sound: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   chev: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
   arrow: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
@@ -81,7 +83,7 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 
 async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast('Link copied'); }
+  try { await navigator.clipboard.writeText(text); Sound.play('coin'); toast('Link copied'); }
   catch { window.prompt('Copy this link', text); }
 }
 
@@ -111,6 +113,54 @@ document.addEventListener('click', (e) => {
   if (menu && !e.target.closest('.menu-anchor')) menu.remove();
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeModal(); $('.menu')?.remove(); } });
+
+// Subtle click for every button / toggle (game actions add their own sounds on top).
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('button, .level, .switch-row, .learnbar, .table-row');
+  if (el && !el.disabled && el.dataset.act !== 'mute') Sound.play('click');
+});
+
+function toggleMute(btn) {
+  Sound.setMuted(!Sound.muted);
+  btn.innerHTML = Sound.muted ? ICONS.muted : ICONS.sound;
+  btn.classList.toggle('on', !Sound.muted);
+  btn.title = btn.ariaLabel = `${Sound.muted ? 'Unmute' : 'Mute'} sounds`;
+  btn.setAttribute('aria-pressed', Sound.muted);
+  if (!Sound.muted) Sound.play('coin');
+  toast(Sound.muted ? 'Sounds off' : 'Sounds on');
+}
+
+// Play sounds for whatever changed since the last state update.
+function stateSounds(v) {
+  const h = v.hand;
+  const opp = v.party.members.find((m) => m.id !== v.me);
+  const snap = {
+    pid: v.party.id, no: h?.no ?? null, count: h?.logCount ?? 0, status: h?.status ?? null,
+    myTurn: h?.status === 'playing' && h.turn === v.me, members: v.party.members.length,
+  };
+  const prev = S.snd;
+  S.snd = snap;
+  if (!prev || prev.pid !== snap.pid) return; // first load of a table: stay quiet
+  if (snap.members > prev.members) Sound.play('join');
+  if (!h) return;
+  let delay = 0;
+  if (snap.no !== prev.no) {
+    Sound.play('deal');
+    delay = 0.75;
+  } else if (snap.count > prev.count) {
+    const fresh = h.log.slice(-(snap.count - prev.count));
+    for (const e of fresh) {
+      const name = { see: 'flip', chaal: 'chaal', raise: 'raise', show: 'show', pack: 'pack' }[e.t];
+      if (name) { Sound.play(name, delay); delay += 0.25; }
+    }
+  }
+  if (snap.status === 'done' && prev.status === 'playing' && snap.no === prev.no) {
+    const w = h.result.winner;
+    Sound.play(w == null ? 'split' : w === v.me ? 'win' : 'lose', delay + (h.result.reason === 'pack' ? 0.15 : 0.45));
+  } else if (snap.myTurn && !prev.myTurn) {
+    Sound.play('turn', delay + 0.2);
+  }
+}
 
 /* ================================================================== */
 /* Auth                                                               */
@@ -186,6 +236,7 @@ function connectSocket() {
   s.on('state', (v) => {
     if (v.party.id !== S.pid) return;
     S.view = v;
+    stateSounds(v);
     renderParty();
   });
 }
@@ -204,7 +255,7 @@ function joinRoom() {
 
 function act(type) {
   if (!S.socket?.connected) return toast('Not connected', true);
-  S.socket.emit('act', { pid: S.pid, type }, (r) => { if (r?.error) toast(r.error, true); });
+  S.socket.emit('act', { pid: S.pid, type }, (r) => { if (r?.error) { Sound.play('error'); toast(r.error, true); } });
 }
 
 /* ================================================================== */
@@ -217,6 +268,7 @@ function topbar({ title, subtitle, back } = {}) {
     <div class="title">
       ${title ? `<div class="brand">${title}</div>${subtitle ? `<small>${subtitle}</small>` : ''}` : `<div class="brand">Teen Patti <span class="suit">♠&#xFE0E;</span></div>`}
     </div>
+    <button class="icon-btn ${Sound.muted ? '' : 'on'}" data-act="mute" title="${Sound.muted ? 'Unmute' : 'Mute'} sounds" aria-label="${Sound.muted ? 'Unmute' : 'Mute'} sounds" aria-pressed="${Sound.muted}">${Sound.muted ? ICONS.muted : ICONS.sound}</button>
     <button class="icon-btn" data-act="refresh" title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
     <div class="menu-anchor">
       <button class="me-btn" data-act="menu" aria-label="Account menu">${avatar(S.me, 34)}</button>
@@ -229,6 +281,7 @@ function bindChrome() {
     const a = el.dataset.act;
     if (a === 'exit') el.onclick = () => exitParty();
     if (a === 'refresh') el.onclick = () => refresh(el);
+    if (a === 'mute') el.onclick = () => toggleMute(el);
     if (a === 'menu') el.onclick = (e) => { e.stopPropagation(); toggleMenu(el.parentElement); };
   });
 }
@@ -370,7 +423,7 @@ function setLearning(on) {
 async function openParty(pid, push = true) {
   if (S.pid && S.pid !== pid) S.socket?.emit('leave', S.pid);
   if (push && location.pathname !== `/p/${pid}`) history.pushState(null, '', `/p/${pid}`);
-  S.pid = pid; S.view = null; S.joinError = null; S.lastHandNo = null;
+  S.pid = pid; S.view = null; S.joinError = null; S.lastHandNo = null; S.snd = null;
   app.innerHTML = `${topbar({ title: 'Table', back: true })}<div class="loading">Taking your seat…</div>`;
   bindChrome();
   try {
