@@ -666,10 +666,39 @@ function rulesHTML(rules) {
       <p>Both players put in a <b>boot of ${rules.boot}</b>. You start <b>blind</b>; tap <b>See</b> to look at your cards.</p>
       <p>Blind players bet the stake; seen players bet <b>double</b>. <b>Raise</b> doubles the stake. <b>Show</b> pays the bet and compares hands. <b>Pack</b> folds.</p>
       <p>When the pot reaches ${rules.potLimit}, cards are shown automatically.</p>
-      <p><b>Hands, high to low</b></p>
-      <ol><li>Trail — three of a kind</li><li>Pure sequence — straight flush</li><li>Sequence — straight (A‑K‑Q top, A‑2‑3 next)</li><li>Color — flush</li><li>Pair</li><li>High card</li></ol>
     </div>
+    ${rankingsHTML()}
   </details>`;
+}
+
+// Hand rankings, best to worst, with example hands (strongest examples first, weakest last).
+const RANKINGS = [
+  ['Trail', 'Three cards of the same rank', [['Ah As Ac', 'Kh Kd Kc'], '2d 2h 2s']],
+  ['Pure sequence', 'Three in a row, all the same suit', [['Ad Kd Qd', 'Ad 2d 3d', 'Kd Qd Jd'], '4d 3d 2d']],
+  ['Sequence', 'Three in a row, mixed suits', [['As Kh Qd', 'Ah 2c 3s', 'Ks Qd Jc'], '4c 3s 2c']],
+  ['Color', 'Three of the same suit, not in a row', [['Ad Kd Jd', 'Ac Kc 10c'], '5d 3d 2d']],
+  ['Pair', 'Two cards of the same rank', [['Ac Ad Ks', 'As Ac Qs'], '2h 2s 3s']],
+  ['High card', 'None of the above; highest card wins', [['As Ks Jc', 'Ad Kh 10c'], '5h 3d 2s']],
+];
+
+function rankHand(code) {
+  return `<span class="mini-hand">${code.split(' ').map((c) => {
+    const r = c.slice(0, -1), su = c.slice(-1);
+    return `<span class="mc ${su === 'h' || su === 'd' ? 'red' : ''}"><b>${r}</b><i>${SUIT[su]}${VS}</i></span>`;
+  }).join('')}</span>`;
+}
+
+function rankingsHTML() {
+  return `
+  <div class="rankings">
+    <p class="rk-intro">Highest hand wins. Ranking from high to low:</p>
+    ${RANKINGS.map(([name, desc, [best, worst]], i) => `
+      <div class="rk">
+        <div class="rk-head"><span class="rk-no">${i + 1}</span><b>${name}</b><span>${desc}</span></div>
+        <div class="rk-row">${best.map(rankHand).join('')}<span class="rk-dots"></span>${rankHand(worst)}</div>
+      </div>`).join('')}
+    <p class="rk-note">Within the same type, higher cards win (A is high). A‑K‑Q is the top run and A‑2‑3 is second. Identical hands split the pot.</p>
+  </div>`;
 }
 
 /* ================================================================== */

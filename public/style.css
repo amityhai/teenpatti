@@ -220,7 +220,7 @@ img { display: block; }
   transform: rotate(calc((var(--i) - 1) * 5deg)) translateY(calc(var(--i) * 0px + (var(--i) - 1) * (var(--i) - 1) * 4px));
 }
 .card.red { color: var(--card-red); }
-.card .c-tl, .card .c-br { position: absolute; font: 700 calc(var(--card-w) * .24)/0.95 var(--serif); text-align: center; }
+.card .c-tl, .card .c-br { font-variant-numeric: lining-nums; position: absolute; font: 700 calc(var(--card-w) * .24)/0.95 var(--serif); text-align: center; }
 .card .c-tl { left: 8%; top: 6%; }
 .card .c-br { right: 8%; bottom: 6%; transform: rotate(180deg); }
 .card .c-tl small, .card .c-br small { display: block; font-size: .72em; }
@@ -429,3 +429,28 @@ input:focus-visible + .switch { outline: 2px solid var(--gold); outline-offset: 
 .match.ok { background: rgba(127, 191, 152, .1); color: var(--pos); }
 @media (max-width: 640px) { .head-btns { width: 100%; } .head-btns .btn { flex: 1; } }
 .icon-btn[data-act="mute"]:not(.on) { color: var(--faint); }
+
+/* ---------- Hand rankings ---------- */
+.rankings { padding: 4px 16px 16px; display: grid; gap: 14px; }
+.rk-intro { font-size: 13px; color: var(--text); }
+.rk { display: grid; gap: 8px; }
+.rk-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.rk-no {
+  width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
+  background: rgba(200, 165, 106, .14); color: var(--gold-2); font: 600 12px var(--sans); align-self: center;
+}
+.rk-head b { font: 600 17px var(--serif); color: var(--text); }
+.rk-head span:last-child { font-size: 12px; color: var(--muted); }
+.rk-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-left: 28px; }
+.rk-dots { flex: 1; min-width: 14px; border-top: 1px dashed var(--line-2); align-self: center; }
+.mini-hand { display: inline-flex; }
+.mc {
+  width: 24px; height: 34px; border-radius: 4px; background: var(--card); color: var(--ink);
+  display: grid; grid-template-rows: auto auto; align-content: start; justify-items: center; padding-top: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .2), 0 2px 6px rgba(0, 0, 0, .3); margin-left: -9px; line-height: 1;
+}
+.mc:first-child { margin-left: 0; }
+.mc.red { color: var(--card-red); }
+.mc b { font: 700 12px var(--serif); letter-spacing: -.04em; font-variant-numeric: lining-nums; }
+.mc i { font-style: normal; font-size: 11px; margin-top: 1px; }
+.rk-note { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; }
